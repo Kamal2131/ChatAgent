@@ -1,0 +1,15 @@
+{
+  "api_name": "View States",
+  "endpoint": "/states",
+  "method": "GET",
+  "description": "View all available states",
+  "parameters": {
+    "active": {
+      "type": "boolean",
+      "label": "Show only active states",
+      "required": false,
+      "location": "query",
+      "default": null
+    }
+  }
+}

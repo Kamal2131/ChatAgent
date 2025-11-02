@@ -1,0 +1,28 @@
+{
+  "api_name": "Create Configuration",
+  "endpoint": "/configurations",
+  "method": "POST",
+  "description": "Create a simple configuration with basic parameters",
+  "parameters": {
+    "name": {
+      "type": "string",
+      "label": "Configuration Name",
+      "required": true,
+      "location": "body"
+    },
+    "description": {
+      "type": "string",
+      "label": "Description",
+      "required": false,
+      "location": "body",
+      "default": null
+    },
+    "enabled": {
+      "type": "boolean",
+      "label": "Enable Configuration",
+      "required": false,
+      "location": "body",
+      "default": true
+    }
+  }
+}

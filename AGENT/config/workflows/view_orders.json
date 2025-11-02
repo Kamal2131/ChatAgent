@@ -1,0 +1,22 @@
+{
+  "api_name": "View Orders",
+  "endpoint": "/dummy/orders",
+  "method": "GET",
+  "description": "View orders with optional filters",
+  "parameters": {
+    "country": {
+      "type": "string",
+      "label": "Filter by Country",
+      "required": false,
+      "location": "query",
+      "api_call": "/dummy/countries",
+      "response_field": "data[].name"
+    },
+    "status": {
+      "type": "string",
+      "label": "Filter by Status",
+      "required": false,
+      "location": "query"
+    }
+  }
+}

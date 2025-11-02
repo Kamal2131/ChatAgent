@@ -1,0 +1,29 @@
+{
+  "api_name": "Create Configuration",
+  "endpoint": "/configuration/create",
+  "method": "POST",
+  "description": "Create a simple configuration with basic parameters",
+  "parameters": {
+    "config_name": {
+      "type": "string",
+      "label": "What should we name this configuration?",
+      "required": true,
+      "location": "body"
+    },
+    "environment": {
+      "type": "select",
+      "label": "Select Environment",
+      "required": true,
+      "location": "body",
+      "api_call": "/environments",
+      "response_field": "data[].name",
+      "display_field": "data[].name"
+    },
+    "description": {
+      "type": "string",
+      "label": "Please provide a description",
+      "required": false,
+      "location": "body"
+    }
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "api_name": "Create Order",
+  "endpoint": "/dummy/orders/create",
+  "method": "POST",
+  "description": "Create a new product order with country, city, category, product and brand selection",
+  "parameters": {
+    "country": {
+      "type": "string",
+      "label": "Select Country",
+      "required": true,
+      "location": "body",
+      "api_call": "/dummy/countries",
+      "response_field": "data[].name"
+    },
+    "city": {
+      "type": "string",
+      "label": "Select City",
+      "required": true,
+      "location": "body",
+      "depends_on": "country",
+      "api_call": "/dummy/cities?country={country}",
+      "response_field": "data[].name"
+    },
+    "category": {
+      "type": "string",
+      "label": "Select Category",
+      "required": true,
+      "location": "body",
+      "api_call": "/dummy/categories",
+      "response_field": "data[].id"
+    },
+    "product": {
+      "type": "string",
+      "label": "Select Product",
+      "required": true,
+      "location": "body",
+      "depends_on": "category",
+      "api_call": "/dummy/products?category={category}",
+      "response_field": "data[].id"
+    },
+    "brand": {
+      "type": "string",
+      "label": "Select Brand",
+      "required": false,
+      "location": "body",
+      "depends_on": "product",
+      "api_call": "/dummy/brands?product={product}",
+      "response_field": "data[].id"
+    },
+    "quantity": {
+      "type": "integer",
+      "label": "Enter Quantity",
+      "required": false,
+      "location": "body",
+      "default": 1
+    },
+    "customer_name": {
+      "type": "string",
+      "label": "Customer Name",
+      "required": true,
+      "location": "body"
+    },
+    "customer_email": {
+      "type": "string",
+      "label": "Customer Email",
+      "required": true,
+      "location": "body"
+    }
+  }
+}
