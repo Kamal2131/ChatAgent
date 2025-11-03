@@ -10,16 +10,24 @@ class SupervisorAgent:
     def handle_message(self, user_input: str, session: Dict[str, Any]) -> Dict[str, Any]:
         """Main orchestration logic with interruption handling"""
         
+        # REASONING: Think before acting
+        reasoning = self._reason_about_input(user_input, session)
+        
         # Check if user is asking a question during workflow
         if session.get("workflow_name"):
-            intent_type = self._classify_intent(user_input)
+            intent_type, confidence = self._classify_intent_with_confidence(user_input)
             
             # User asking question/help during workflow - pause and answer
             if intent_type in ["greeting", "help", "question"]:
+                response = self._handle_interruption(user_input, intent_type, session)
+                # SELF-CORRECTION: Validate response quality
+                response = self._validate_and_correct(response, user_input, session)
                 return {
                     "type": "interrupt",
-                    "response": self._handle_interruption(user_input, intent_type, session),
-                    "resume_workflow": True
+                    "response": response,
+                    "resume_workflow": True,
+                    "confidence": confidence,
+                    "reasoning": reasoning
                 }
             
             # User wants to go back
@@ -56,14 +64,31 @@ class SupervisorAgent:
                     "response": "Let me fetch the available options for you."
                 }
             
-            # Check if user wants to switch to a different workflow (only if starts with action verb)
-            if self._looks_like_command(user_input):
+            # Check if user wants to switch to a different workflow
+            if self._looks_like_command(user_input) or intent_type == "switch_workflow":
                 new_workflow = self._detect_workflow(user_input)
+                
+                # Specific workflow detected
                 if new_workflow and new_workflow != session["workflow_name"]:
+                    # LOW CONFIDENCE: Ask for confirmation
+                    if confidence < 0.7:
+                        return {
+                            "type": "clarify",
+                            "response": f"Just to confirm - do you want to switch from {session['workflow_name']} to {new_workflow}? (yes/no)",
+                            "pending_action": {"type": "switch_workflow", "workflow_name": new_workflow}
+                        }
                     return {
                         "type": "switch_workflow",
                         "workflow_name": new_workflow,
-                        "response": f"Switching to {new_workflow.lower()}. I'll ask you a few questions."
+                        "response": f"Switching to {new_workflow.lower()}. I'll ask you a few questions.",
+                        "confidence": confidence
+                    }
+                
+                # No specific workflow detected but user wants to switch
+                elif intent_type == "switch_workflow" or self._looks_like_command(user_input):
+                    return {
+                        "type": "cancel_and_show_options",
+                        "response": self._generate_clarification()
                     }
             
             # Continue with parameter collection
@@ -94,10 +119,12 @@ class SupervisorAgent:
         # Detect new workflow intent
         workflow_name = self._detect_workflow(user_input)
         if workflow_name:
+            # PROACTIVE SUGGESTION: Provide context
+            suggestion = self._generate_proactive_suggestion(workflow_name, "start")
             return {
                 "type": "start_workflow",
                 "workflow_name": workflow_name,
-                "response": f"Great! Let's create {workflow_name.lower()}. I'll ask you a few questions."
+                "response": f"Great! Let's create {workflow_name.lower()}. I'll ask you a few questions.\n\n{suggestion}"
             }
         
         # Unknown intent
@@ -106,70 +133,98 @@ class SupervisorAgent:
             "response": self._generate_clarification()
         }
     
-    def _classify_intent(self, user_input: str) -> str:
-        """Classify user intent during workflow"""
+    def _reason_about_input(self, user_input: str, session: Dict[str, Any]) -> str:
+        """Think step-by-step about user input before acting"""
+        workflow = session.get("workflow_name", "None")
+        pending = session.get("pending_param", "None")
+        collected = len(session.get("collected_params", {}))
+        
+        # Quick reasoning for common patterns
+        if "?" in user_input or any(q in user_input.lower() for q in ["what", "why", "how"]):
+            return f"User asking question about {pending if pending != 'None' else 'workflow'}. Should pause and explain."
+        if workflow != "None" and any(w in user_input.lower() for w in ["cancel", "stop", "quit"]):
+            return f"User wants to cancel {workflow}. Should confirm and clear session."
+        if workflow != "None" and pending != "None":
+            return f"User answering {pending} for {workflow}. Should validate and continue."
+        if workflow == "None" and any(v in user_input.lower() for v in ["create", "make", "start"]):
+            return "User wants to start new workflow. Should detect and initiate."
+        return "Processing user input normally."
+    
+    def _classify_intent_with_confidence(self, user_input: str) -> tuple[str, float]:
+        """Classify user intent using LLM with confidence score"""
         lower_input = user_input.lower().strip()
         
-        # Check for go back commands
-        if any(b in lower_input for b in ["go back", "back", "previous", "undo"]):
-            return "go_back"
-        
-        # Check for change parameter commands
-        if any(c in lower_input for c in ["change", "modify", "update", "edit"]):
-            return "change_param"
-        
-        # Check for cancel commands (expanded)
-        cancel_phrases = [
-            "cancel", "stop", "quit", "exit", "restart",
-            "don't want", "dont want", "not now", "another time",
-            "never mind", "nevermind", "forget it",
-            "discard", "abort", "end this", "start over"
-        ]
-        if any(c in lower_input for c in cancel_phrases):
-            return "cancel"
-        
-        # Check for greetings (only if short and not part of question)
-        if any(g in lower_input for g in ["hi", "hello", "hey"]) and len(lower_input.split()) <= 3 and "?" not in user_input:
-            return "greeting"
-        
-        # Check for questions - expanded detection
-        question_starters = ["what", "which", "how", "why", "where", "when", "who", "can you", "could you"]
-        words = lower_input.split()
-        
-        # Starts with question word
-        if words and words[0] in question_starters:
-            return "question"
-        
-        # Contains question mark
+        # Quick keyword checks for high-confidence cases only
         if "?" in user_input:
-            return "question"
+            return "question", 0.98
+        if lower_input in ["hi", "hello", "hey"]:
+            return "greeting", 0.95
+        if lower_input in ["cancel", "stop", "quit", "exit"]:
+            return "cancel", 0.95
+        if lower_input in ["back", "go back"]:
+            return "go_back", 0.95
+        if lower_input in ["skip", "pass", "next", "none"]:
+            return "answer", 0.95  # Skip is an answer, not a command
         
-        # Question patterns
-        question_patterns = [
-            "what is", "what are", "what's", "whats",
-            "which is", "which are",
-            "tell me about", "explain",
-            "i don't understand", "i dont understand",
-            "not sure", "confused",
-            "is this calling", "does this call", "api call",
-            "help me", "help with", "understand"
+        # Use LLM for nuanced intent classification
+        prompt = f"""Classify user intent during an active workflow.
+
+User input: "{user_input}"
+
+Intent categories:
+1. question - User asking for help/explanation (e.g., "what is this?", "explain policy")
+2. go_back - User wants previous question (e.g., "go back", "previous")
+3. change_param - User wants to change a SPECIFIC parameter value (e.g., "change state", "modify the city")
+4. cancel - User wants to cancel workflow (e.g., "cancel", "never mind", "stop")
+5. switch_workflow - User wants to switch to a DIFFERENT workflow entirely (e.g., "change workflow", "switch workflow", "do another workflow", "different workflow", "let's do something else")
+6. show_options - User wants to see options again (e.g., "show options")
+7. answer - User providing answer to current question
+
+IMPORTANT:
+- "change workflow" = switch_workflow (changing the entire workflow)
+- "change state" = change_param (changing a parameter value)
+- "i want to change the workflow" = switch_workflow
+- "i want to change state" = change_param
+
+Respond with ONLY: intent_name|confidence
+Example: "switch_workflow|0.9"
+
+Be precise about switch_workflow vs change_param."""
+        
+        try:
+            result = self.llm_service.generate(prompt).strip()
+            if "|" in result:
+                intent, conf_str = result.split("|", 1)
+                confidence = float(conf_str)
+                return intent.strip(), min(max(confidence, 0.0), 1.0)
+        except:
+            pass
+        
+        # Fallback to keyword-based for safety
+        if any(b in lower_input for b in ["back", "previous", "undo"]):
+            return "go_back", 0.9
+        
+        # Check for workflow switch phrases (expanded)
+        switch_indicators = [
+            "switch workflow", "change workflow", "different workflow", "another workflow",
+            "do another", "do something else", "something different", "another thing",
+            "switch to", "change to"
         ]
-        if any(pattern in lower_input for pattern in question_patterns):
-            return "question"
+        if any(phrase in lower_input for phrase in switch_indicators):
+            return "switch_workflow", 0.85
         
-        # Help request (any mention of help)
-        if "help" in lower_input:
-            return "question"
+        # Check for parameter change (only if no workflow switch detected)
+        if any(c in lower_input for c in ["change", "modify", "edit"]) and len(lower_input.split()) <= 4:
+            return "change_param", 0.85
         
-        # Show options request
-        if any(phrase in lower_input for phrase in ["show option", "see option", "what option", "available option"]):
-            return "show_options"
+        if any(c in lower_input for c in ["cancel", "stop", "quit", "forget", "never mind"]):
+            return "cancel", 0.9
+        if any(q in lower_input for q in ["what", "why", "how", "explain", "help"]):
+            return "question", 0.85
         
-        # Health check request
-        if any(phrase in lower_input for phrase in ["health check", "system status", "check health"]):
-            return "health_check"
-        
-        return "answer"
+        # Default: answering parameter
+        confidence = 0.7 if len(lower_input.split()) <= 3 else 0.6
+        return "answer", confidence
     
     def _handle_interruption(self, user_input: str, intent_type: str, session: Dict[str, Any]) -> str:
         """Handle user interruption during workflow with context"""
@@ -246,10 +301,24 @@ Be helpful and direct."""
         return any(kw in user_input.lower() for kw in help_keywords)
     
     def _looks_like_command(self, user_input: str) -> bool:
-        """Check if input looks like a command (not just an answer)"""
+        """Check if input looks like a workflow command"""
         lower_input = user_input.lower().strip()
-        action_verbs = ["create", "make", "start", "begin", "show", "get", "list", "view", "i want", "i need"]
-        return any(lower_input.startswith(verb) or f" {verb}" in lower_input for verb in action_verbs)
+        
+        # Quick keyword check for obvious commands
+        if any(verb in lower_input for verb in ["create", "make", "start", "show", "list", "view"]):
+            return True
+        
+        # Check for workflow switch/resume phrases
+        switch_phrases = [
+            "switch", "change workflow", "different workflow", "another workflow",
+            "do another", "do something else", "something different", "another thing",
+            "want to do", "let's do", "lets do",
+            "continue with", "resume", "back to", "return to"  # Resume phrases
+        ]
+        if any(phrase in lower_input for phrase in switch_phrases):
+            return True
+        
+        return False
     
     def _detect_workflow(self, user_input: str) -> Optional[str]:
         """Detect workflow from user input"""
@@ -306,16 +375,53 @@ Examples:
 """
     
     def _generate_clarification(self) -> str:
-        """Ask for clarification"""
-        return """I'm not sure what you'd like to do. 
+        """Ask for clarification with workflow suggestions"""
+        # Get first 5 workflows
+        workflow_examples = list(self.workflows.keys())[:5]
+        examples = "\n".join([f"• \"{name}\"" for name in workflow_examples])
+        
+        return f"""I'm not sure what you'd like to do. 
 
-Try saying:
-• "Create an identifier"
-• "Show me available states"
-• "Help" to see all options"""
+Try one of these:
+{examples}
+
+Or say 'help' to see all options."""
+    
+    def _validate_and_correct(self, response: str, user_input: str, session: Dict[str, Any]) -> str:
+        """Self-correction: Validate response quality and fix if needed"""
+        # Check if response is too short or generic
+        if len(response.strip()) < 20:
+            return response + "\n\nLet me know if you need more details!"
+        
+        # Check if response actually addresses the question
+        question_words = ["what", "why", "how", "which", "when", "where"]
+        has_question_word = any(q in user_input.lower() for q in question_words)
+        
+        if has_question_word and "?" not in response and len(response) < 50:
+            # Response might be incomplete
+            pending = session.get("pending_param", "")
+            if pending:
+                return response + f"\n\nThis helps you choose the right {pending}. Need more clarification?"
+        
+        return response
+    
+    def _generate_proactive_suggestion(self, workflow_name: str, stage: str) -> str:
+        """Generate helpful suggestions based on context"""
+        if stage == "start":
+            return "💡 **Tip**: You can say 'skip' for optional fields, 'go back' to change previous answers, or 'cancel' anytime."
+        elif stage == "complete":
+            # Get other available workflows
+            other_workflows = [w for w in self.workflows.keys() if w != workflow_name]
+            if other_workflows:
+                suggestions = ", ".join(other_workflows[:3])
+                return f"\n\n💡 **What's next?**\n• Create another {workflow_name}\n• Try: {suggestions}\n• Say 'help' to see all options"
+        return ""
     
     def format_response(self, api_response: Dict[str, Any], workflow_name: str) -> str:
         """Format API response for user with proper structure"""
+        # Add proactive suggestion after success
+        suggestion = self._generate_proactive_suggestion(workflow_name, "complete")
+        
         prompt = f"""Format this API response in a user-friendly way.
 
 Workflow: {workflow_name}
@@ -339,4 +445,5 @@ Example format:
 
 Be friendly and clear."""
         
-        return self.llm_service.generate(prompt)
+        formatted = self.llm_service.generate(prompt)
+        return formatted + suggestion
