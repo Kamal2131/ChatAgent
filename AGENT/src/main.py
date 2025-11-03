@@ -92,9 +92,53 @@ async def chat(request: ChatRequest):
         decision = system['supervisor'].handle_message(request.message, session)
         print(f"🎯 Supervisor decision: {decision['type']}")
         
+        # Handle clarification requests (low confidence)
+        if decision["type"] == "clarify":
+            print(f"❓ Low confidence - asking for clarification")
+            system['memory'].update_session(request.user_id, {
+                "pending_action": decision.get("pending_action")
+            })
+            return ChatResponse(
+                response=decision["response"],
+                workflow=session.get("workflow_name")
+            )
+        
+        # Handle confirmation for pending action
+        if session.get("pending_action"):
+            if request.message.lower().strip() in ["yes", "y", "yeah", "yep", "sure", "ok", "okay"]:
+                pending = session["pending_action"]
+                system['memory'].update_session(request.user_id, {"pending_action": None})
+                
+                if pending["type"] == "switch_workflow":
+                    workflow_name = pending["workflow_name"]
+                    config = system['workflows'][workflow_name]
+                    system['memory'].clear_session(request.user_id)
+                    system['memory'].update_session(request.user_id, {
+                        "workflow_name": workflow_name,
+                        "config": config,
+                        "collected_params": {}
+                    })
+                    result = system['parameter_agent'].get_next_question(config, {}, "", None, None)
+                    if result["status"] == "need_input":
+                        system['memory'].update_session(request.user_id, {
+                            "pending_param": result["param_name"],
+                            "options": result.get("options")
+                        })
+                        return ChatResponse(
+                            response=f"✅ Switching to {workflow_name}...\n\n{result['question']}",
+                            workflow=workflow_name
+                        )
+            else:
+                system['memory'].update_session(request.user_id, {"pending_action": None})
+                return ChatResponse(
+                    response="No problem! Continuing with current workflow.",
+                    workflow=session.get("workflow_name")
+                )
+        
         # Handle interruptions during workflow
         if decision["type"] == "interrupt":
-            print(f"🔔 Interruption detected: {request.message}")
+            confidence = decision.get("confidence", 1.0)
+            print(f"🔔 Interruption detected (confidence: {confidence:.2f}): {request.message}")
             print(f"📝 Response: {decision['response']}")
             
             # Answer question and ask the same question again
@@ -216,13 +260,41 @@ async def chat(request: ChatRequest):
             system['memory'].clear_session(request.user_id)
             return ChatResponse(response=decision["response"])
         
-        # Handle workflow switching
+        # Handle cancel and show options (user wants to switch but didn't specify which)
+        if decision["type"] == "cancel_and_show_options":
+            system['memory'].clear_session(request.user_id)
+            return ChatResponse(response=decision["response"])
+        
+        # Handle workflow switching (with confidence check already done in supervisor)
         if decision["type"] == "switch_workflow":
             workflow_name = decision["workflow_name"]
+            confidence = decision.get("confidence", 1.0)
+            print(f"🔄 Switching workflow (confidence: {confidence:.2f})")
             config = system['workflows'][workflow_name]
             
-            # Clear old workflow and start new one
-            system['memory'].clear_session(request.user_id)
+            # Check if resuming saved workflow
+            if system['memory'].resume_workflow(request.user_id, workflow_name):
+                print(f"📂 Resumed saved workflow: {workflow_name}")
+                session = system['memory'].get_session(request.user_id)
+                result = system['parameter_agent'].get_next_question(
+                    session["config"],
+                    session.get("collected_params", {}),
+                    "",
+                    session.get("pending_param"),
+                    session.get("options")
+                )
+                if result["status"] == "need_input":
+                    system['memory'].update_session(request.user_id, {
+                        "pending_param": result["param_name"],
+                        "options": result.get("options")
+                    })
+                    return ChatResponse(
+                        response=f"📂 Resuming {workflow_name}...\n\n{result['question']}",
+                        workflow=workflow_name
+                    )
+            
+            # Save current workflow and start new one
+            system['memory'].clear_session(request.user_id, save_current=True)
             system['memory'].update_session(request.user_id, {
                 "workflow_name": workflow_name,
                 "config": config,
@@ -274,7 +346,8 @@ async def chat(request: ChatRequest):
             # All params collected - execute API
             print(f"✅ All parameters collected: {result['params']}")
             api_result = system['api_agent'].execute(session["config"], result["params"])
-            system['memory'].clear_session(request.user_id)
+            # Don't save current workflow when completing (it's done)
+            system['memory'].clear_session(request.user_id, save_current=False)
             
             if not api_result["success"]:
                 return ChatResponse(response=f"❌ Error: {api_result.get('error')}")

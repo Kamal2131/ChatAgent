@@ -175,6 +175,7 @@ src/
 
 ## Features
 
+### Core
 - Zero hardcoding
 - Dynamic parameter collection
 - Dependent API calls
@@ -182,3 +183,12 @@ src/
 - Error handling
 - Health monitoring
 - Session management
+
+### 🆕 Agentic Intelligence (NEW!)
+- **Reasoning**: Agent thinks before acting
+- **Confidence Scoring**: Knows when uncertain, asks for confirmation
+- **Proactive Suggestions**: Guides users with helpful tips
+- **Self-Correction**: Validates and improves own responses
+
+👉 **See**: `QUICK_START_IMPROVEMENTS.md` for examples
+👉 **Details**: `IMPROVEMENTS_IMPLEMENTED.md` for technical info

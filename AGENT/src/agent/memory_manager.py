@@ -6,6 +6,7 @@ class ConversationMemory:
     
     def __init__(self):
         self.sessions: Dict[str, Dict[str, Any]] = {}
+        self.workflow_stack: Dict[str, list] = {}  # Stack of saved workflows per user
     
     def get_session(self, user_id: str) -> Dict[str, Any]:
         if user_id not in self.sessions:
@@ -80,7 +81,70 @@ class ConversationMemory:
         
         return None
     
-    def clear_session(self, user_id: str):
+    def save_current_workflow(self, user_id: str):
+        """Save current workflow to stack before switching"""
+        session = self.get_session(user_id)
+        if session.get("workflow_name"):
+            if user_id not in self.workflow_stack:
+                self.workflow_stack[user_id] = []
+            
+            # Check if workflow already in stack (avoid duplicates)
+            workflow_name = session["workflow_name"]
+            for saved in self.workflow_stack[user_id]:
+                if saved["workflow_name"].lower() == workflow_name.lower():
+                    # Update existing instead of adding duplicate
+                    saved.update({
+                        "config": session["config"],
+                        "collected_params": session["collected_params"].copy(),
+                        "pending_param": session["pending_param"],
+                        "options": session["options"],
+                        "saved_at": datetime.now()
+                    })
+                    return
+            
+            # Save new workflow state
+            saved_state = {
+                "workflow_name": session["workflow_name"],
+                "config": session["config"],
+                "collected_params": session["collected_params"].copy(),
+                "pending_param": session["pending_param"],
+                "options": session["options"],
+                "saved_at": datetime.now()
+            }
+            self.workflow_stack[user_id].append(saved_state)
+    
+    def resume_workflow(self, user_id: str, workflow_name: str) -> bool:
+        """Resume a saved workflow from stack"""
+        if user_id not in self.workflow_stack or not self.workflow_stack[user_id]:
+            return False
+        
+        # Find workflow in stack (case-insensitive)
+        for i, saved in enumerate(self.workflow_stack[user_id]):
+            if saved["workflow_name"].lower() == workflow_name.lower():
+                # Restore state
+                self.sessions[user_id].update({
+                    "workflow_name": saved["workflow_name"],
+                    "config": saved["config"],
+                    "collected_params": saved["collected_params"],
+                    "pending_param": saved["pending_param"],
+                    "options": saved["options"]
+                })
+                # Remove from stack
+                self.workflow_stack[user_id].pop(i)
+                return True
+        return False
+    
+    def get_saved_workflows(self, user_id: str) -> list:
+        """Get list of saved workflow names"""
+        if user_id not in self.workflow_stack:
+            return []
+        return [w["workflow_name"] for w in self.workflow_stack[user_id]]
+    
+    def clear_session(self, user_id: str, save_current: bool = False):
+        """Clear session, optionally saving current workflow"""
+        if save_current:
+            self.save_current_workflow(user_id)
+        
         if user_id in self.sessions:
             self.sessions[user_id] = {
                 "workflow_name": None,
@@ -95,6 +159,8 @@ class ConversationMemory:
     def delete_session(self, user_id: str):
         if user_id in self.sessions:
             del self.sessions[user_id]
+        if user_id in self.workflow_stack:
+            del self.workflow_stack[user_id]
     
     def get_collected_summary(self, user_id: str) -> str:
         """Get summary of collected parameters"""
